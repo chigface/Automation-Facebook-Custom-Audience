@@ -32,15 +32,15 @@ class BigQuerySource:
         self._client = client
         self._dataset = f"{project_id}.{dataset_id}"
 
-    def list_segments(self, min_rows: int) -> list[str]:
-        """Return the IDs of tables that have at least ``min_rows`` rows."""
-        segments = []
+    def get_row_counts(self) -> dict[str, int]:
+        """Map each table ID to its row count. Views are left out."""
+        counts = {}
         for item in self._client.list_tables(self._dataset):
             # num_rows is None for views, which cannot be sized without a query.
             num_rows = self._client.get_table(item.reference).num_rows
-            if num_rows is not None and num_rows >= min_rows:
-                segments.append(item.table_id)
-        return segments
+            if num_rows is not None:
+                counts[item.table_id] = num_rows
+        return counts
 
     def iter_users(self, table_id: str) -> Iterator[UserRow]:
         """Yield hashed rows in the order of ``facebook_audiences.USER_SCHEMA``.

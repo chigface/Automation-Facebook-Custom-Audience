@@ -3,20 +3,26 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable
+import secrets
+import time
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from itertools import islice
 
 from facebook_business.adobjects.adaccount import AdAccount
 from facebook_business.adobjects.customaudience import CustomAudience
 from facebook_business.api import FacebookAdsApi
+from facebook_business.exceptions import FacebookRequestError
 
 logger = logging.getLogger(__name__)
+
+UserRow = list[str]
 
 USER_SCHEMA = ["FN", "EMAIL", "LN", "PHONE"]
 # The Marketing API accepts at most 10,000 users per request.
 UPLOAD_BATCH_SIZE = 10_000
 AUDIENCE_PAGE_SIZE = 200
+MAX_ATTEMPTS = 3
 AUDIENCE_DESCRIPTION = (
     "This audience list is extracted from the O2O master table "
     "based on the segmentation rule provided"
@@ -25,8 +31,22 @@ AUDIENCE_DESCRIPTION = (
 
 @dataclass
 class UploadResult:
-    received: int = 0
+    sent: int = 0
     invalid: int = 0
+
+
+class NoUsersError(ValueError):
+    """Raised instead of emptying an audience."""
+
+
+def _batches(users: Iterable[UserRow]) -> Iterator[list[UserRow]]:
+    remaining = iter(users)
+    while batch := list(islice(remaining, UPLOAD_BATCH_SIZE)):
+        yield batch
+
+
+def _payload(batch: list[UserRow]) -> dict[str, list]:
+    return {"schema": USER_SCHEMA, "data": batch}
 
 
 class FacebookAudiences:
@@ -61,16 +81,72 @@ class FacebookAudiences:
         )
         return audience[CustomAudience.Field.id]
 
-    def add_users(self, audience_id: str, users: Iterable[list[str]]) -> UploadResult:
-        """Upload hashed users in batches. Existing members are not removed."""
+    def add_users(self, audience_id: str, users: Iterable[UserRow]) -> UploadResult:
+        """Fill a newly created audience. Existing members are not removed."""
         audience = CustomAudience(audience_id, api=self._api)
         result = UploadResult()
-        remaining = iter(users)
-        while batch := list(islice(remaining, UPLOAD_BATCH_SIZE)):
-            response = audience.create_user(
-                params={"payload": {"schema": USER_SCHEMA, "data": batch}},
-            )
-            result.received += int(response.get("num_received", 0))
+        for batch in _batches(users):
+            response = audience.create_user(params={"payload": _payload(batch)})
+            result.sent += len(batch)
             result.invalid += int(response.get("num_invalid_entries", 0))
-            logger.info("Audience %s: uploaded a batch of %d users", audience_id, len(batch))
         return result
+
+    def replace_users(self, audience_id: str, users: Iterable[UserRow]) -> UploadResult:
+        """Make ``users`` the only members, removing everyone else.
+
+        Unlike deleting users, this does not reset the learning phase of active
+        ad sets. If it fails after the first batch, the audience may be left
+        incomplete until the next successful run.
+
+        Raises:
+            NoUsersError: if ``users`` is empty. The audience is left unchanged.
+        """
+        batches = _batches(users)
+        batch = next(batches, None)
+        if batch is None:
+            raise NoUsersError("Refusing to replace an audience with an empty list")
+
+        audience = CustomAudience(audience_id, api=self._api)
+        session_id = secrets.randbelow(2**63 - 1) + 1
+        result = UploadResult()
+        batch_seq = 1
+        while batch is not None:
+            # Read ahead, because the final batch must be flagged.
+            next_batch = next(batches, None)
+            response = self._send_replace_batch(
+                audience,
+                batch,
+                {
+                    "session_id": session_id,
+                    "batch_seq": batch_seq,
+                    "last_batch_flag": next_batch is None,
+                },
+            )
+            result.sent += len(batch)
+            # Counts in a session may be cumulative, so do not add them up.
+            result.invalid = max(result.invalid, int(response.get("num_invalid_entries", 0)))
+            batch = next_batch
+            batch_seq += 1
+        return result
+
+    @staticmethod
+    def _send_replace_batch(
+        audience: CustomAudience, batch: list[UserRow], session: dict[str, int | bool]
+    ) -> CustomAudience:
+        """Send one batch, retrying temporary errors.
+
+        Batch 1 is never resent because it starts a new replacement. Facebook
+        accepts duplicates of the others.
+        """
+        attempts = 1 if session["batch_seq"] == 1 else MAX_ATTEMPTS
+        for attempt in range(1, attempts + 1):
+            try:
+                return audience.create_users_replace(
+                    params={"payload": _payload(batch), "session": session}
+                )
+            except FacebookRequestError as exc:
+                if attempt == attempts or not exc.api_transient_error():
+                    raise
+                logger.warning("Temporary Facebook error, retrying batch %s", session["batch_seq"])
+                time.sleep(2**attempt)
+        raise AssertionError("unreachable")

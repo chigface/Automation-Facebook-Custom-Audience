@@ -6,10 +6,16 @@ Syncs customer segments from BigQuery to Facebook Custom Audiences. It runs as a
 
 Each table in a BigQuery dataset is one customer segment. On every run, the function:
 
-1. Finds the tables with at least 1,000 rows. Views are skipped.
-2. Finds the Custom Audience that matches each table name, or creates it.
+1. Lists the tables in the dataset. Views are skipped.
+2. Finds the Custom Audience that matches each table name. If there is none and the table has at least 1,000 rows, it creates one.
 3. Normalises and SHA-256 hashes the customer data. Values that are already hashed are sent as they are.
-4. Uploads the users in batches of 10,000.
+4. Uploads the users in batches of 10,000. For an existing audience, the upload replaces the member list.
+
+### Removals
+
+BigQuery is the source of truth. Anyone no longer in a table is removed from its audience on the next run, including people added to the audience by hand. Facebook can take up to 24 hours to apply changes.
+
+To prevent accidental loss, an audience is left unchanged and reported as failed if its table has no usable rows, or if two tables map to the same audience name.
 
 If one table fails, the others still sync. The response lists the failed tables, and the logs give the reason.
 
@@ -40,7 +46,7 @@ Set these as environment variables. See [.env.example](.env.example).
 | `FB_AD_ACCOUNT_ID` | Ad account ID, with or without `act_` |
 | `GCP_PROJECT_ID` | Google Cloud project ID |
 | `BQ_DATASET_ID` | Dataset that holds the segment tables |
-| `MIN_AUDIENCE_SIZE` | Optional. Minimum rows per table, default `1000` |
+| `MIN_AUDIENCE_SIZE` | Optional. Minimum rows needed to create an audience, default `1000` |
 
 ## Deployment
 
@@ -90,8 +96,9 @@ To run the function locally, set the environment variables, sign in with `gcloud
 
 ## Limitations
 
-- Uploads only add users. Someone removed from a BigQuery table stays in the Facebook audience.
-- Renaming a table creates a new audience.
+- Deleting or renaming a table does not remove its old audience, which keeps its members. Delete it in Ads Manager.
+- If a replacement fails partway, the audience may be incomplete until the next successful run.
+- Facebook allows 90 minutes per replacement, and an audience must have fewer than 100 million members.
 
 ## Further reading
 

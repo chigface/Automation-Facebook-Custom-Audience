@@ -20,13 +20,13 @@ def test_audience_names_are_stable(table_id, expected):
     assert format_audience_name(table_id) == expected
 
 
-def test_list_segments_skips_small_tables_and_views():
+def test_get_row_counts_skips_views():
     rows = {"big": 1000, "small": 999, "view": None}
     client = MagicMock()
     client.list_tables.return_value = [SimpleNamespace(table_id=t, reference=t) for t in rows]
     client.get_table.side_effect = lambda ref: SimpleNamespace(num_rows=rows[ref])
 
-    assert BigQuerySource(client, "p", "d").list_segments(1000) == ["big"]
+    assert BigQuerySource(client, "p", "d").get_row_counts() == {"big": 1000, "small": 999}
 
 
 def test_iter_users_hashes_and_skips_empty_rows():
