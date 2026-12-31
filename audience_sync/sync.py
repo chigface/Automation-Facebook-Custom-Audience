@@ -5,11 +5,19 @@ from __future__ import annotations
 import logging
 from collections import Counter
 from dataclasses import dataclass, field
+from itertools import chain
 
-from facebook_business.exceptions import FacebookRequestError
-
-from audience_sync.bigquery_source import BigQuerySource, format_audience_name
-from audience_sync.facebook_audiences import FacebookAudiences
+from audience_sync.bigquery_source import (
+    BigQuerySource,
+    format_audience_name,
+    format_legacy_audience_name,
+)
+from audience_sync.facebook_audiences import (
+    API_ERRORS,
+    FacebookAudiences,
+    NoUsersError,
+    describe_error,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +54,9 @@ def sync_audiences(
     name_counts = Counter(names.values())
     for table_id, name in names.items():
         audience_id = existing.get(name)
+        legacy_id = None
+        if audience_id is None:
+            audience_id = legacy_id = existing.get(format_legacy_audience_name(table_id))
         if audience_id is None and row_counts[table_id] < min_rows:
             continue
         if name_counts[name] > 1:
@@ -54,22 +65,22 @@ def sync_audiences(
             report.failed.append(table_id)
             continue
         try:
+            if legacy_id is not None:
+                facebook.rename(legacy_id, name)
+                logger.info("Renamed audience %s to %r", legacy_id, name)
             users = source.iter_users(table_id)
             if audience_id is None:
+                # Read a row first, so a bad table does not leave an empty audience.
+                first = next(users, None)
+                if first is None:
+                    raise NoUsersError("The table has no usable rows")
+                users = chain([first], users)
                 audience_id = facebook.create(name)
                 result = facebook.add_users(audience_id, users)
             else:
                 result = facebook.replace_users(audience_id, users)
-        except FacebookRequestError as exc:
-            # str(exc) includes the request payload, so log only the error details.
-            logger.error(
-                "Facebook rejected table %s: status=%s code=%s subcode=%s message=%s",
-                table_id,
-                exc.http_status(),
-                exc.api_error_code(),
-                exc.api_error_subcode(),
-                exc.api_error_message(),
-            )
+        except API_ERRORS as exc:
+            logger.error("Could not sync table %s: %s", table_id, describe_error(exc))
             report.failed.append(table_id)
         except Exception:
             logger.exception("Failed to sync table %s", table_id)

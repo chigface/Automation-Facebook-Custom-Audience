@@ -4,6 +4,7 @@ import json
 from unittest.mock import MagicMock
 
 import pytest
+import requests
 from facebook_business.api import FacebookAdsApi
 from facebook_business.exceptions import FacebookRequestError
 from facebook_business.session import FacebookSession
@@ -47,6 +48,15 @@ def test_create_returns_id(facebook, http):
     method, url = http.request.call_args.args[:2]
     assert method == "POST"
     assert url.endswith("/act_1/customaudiences")
+
+
+def test_rename_updates_the_same_audience(facebook, http):
+    http.request.return_value = reply({"success": True})
+    facebook.rename("42", "LOCATION X O2O")
+    call = http.request.call_args
+    assert call.args[0] == "POST"
+    assert call.args[1].rstrip("/").endswith("/42")
+    assert call.kwargs["data"]["name"] == "LOCATION X O2O"
 
 
 def test_add_users_sends_batches_and_totals_results(facebook, http, monkeypatch):
@@ -103,10 +113,11 @@ def test_replace_users_refuses_empty_list(facebook, http):
     http.request.assert_not_called()
 
 
-def test_replace_users_retries_later_batches(facebook, http, monkeypatch):
+@pytest.mark.parametrize("error", [transient_error(), requests.ConnectionError()])
+def test_replace_users_retries_later_batches(facebook, http, monkeypatch, error):
     monkeypatch.setattr(facebook_audiences, "UPLOAD_BATCH_SIZE", 2)
     monkeypatch.setattr(facebook_audiences.time, "sleep", lambda _: None)
-    http.request.side_effect = [reply({}), transient_error(), reply({})]
+    http.request.side_effect = [reply({}), error, reply({})]
 
     assert facebook.replace_users("42", users(3)).sent == 3
     assert [s["batch_seq"] for s in sent_sessions(http)] == [1, 2, 2]

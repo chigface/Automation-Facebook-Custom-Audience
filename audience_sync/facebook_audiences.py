@@ -9,6 +9,7 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from itertools import islice
 
+import requests
 from facebook_business.adobjects.adaccount import AdAccount
 from facebook_business.adobjects.customaudience import CustomAudience
 from facebook_business.api import FacebookAdsApi
@@ -36,7 +37,29 @@ class UploadResult:
 
 
 class NoUsersError(ValueError):
-    """Raised instead of emptying an audience."""
+    """Raised instead of creating an empty audience or emptying an existing one."""
+
+
+# Everything a Marketing API call can raise. Log these with describe_error only.
+API_ERRORS = (FacebookRequestError, requests.RequestException)
+
+
+def describe_error(exc: Exception) -> str:
+    """Describe an API error without leaking secrets or customer data.
+
+    The text of a FacebookRequestError includes the request payload, and that of
+    a network error includes the URL, which carries the access token.
+    """
+    if isinstance(exc, FacebookRequestError):
+        return (
+            f"status={exc.http_status()} code={exc.api_error_code()} "
+            f"subcode={exc.api_error_subcode()} message={exc.api_error_message()}"
+        )
+    return f"network error ({type(exc).__name__})"
+
+
+def _is_temporary(exc: Exception) -> bool:
+    return not isinstance(exc, FacebookRequestError) or bool(exc.api_transient_error())
 
 
 def _batches(users: Iterable[UserRow]) -> Iterator[list[UserRow]]:
@@ -80,6 +103,12 @@ class FacebookAudiences:
             },
         )
         return audience[CustomAudience.Field.id]
+
+    def rename(self, audience_id: str, name: str) -> None:
+        """Rename an audience. Its ID, and any ads that use it, are unaffected."""
+        CustomAudience(audience_id, api=self._api).api_update(
+            params={CustomAudience.Field.name: name}
+        )
 
     def add_users(self, audience_id: str, users: Iterable[UserRow]) -> UploadResult:
         """Fill a newly created audience. Existing members are not removed."""
@@ -144,9 +173,11 @@ class FacebookAudiences:
                 return audience.create_users_replace(
                     params={"payload": _payload(batch), "session": session}
                 )
-            except FacebookRequestError as exc:
-                if attempt == attempts or not exc.api_transient_error():
+            except API_ERRORS as exc:
+                if attempt == attempts or not _is_temporary(exc):
                     raise
-                logger.warning("Temporary Facebook error, retrying batch %s", session["batch_seq"])
+                logger.warning(
+                    "Retrying batch %s after %s", session["batch_seq"], describe_error(exc)
+                )
                 time.sleep(2**attempt)
         raise AssertionError("unreachable")

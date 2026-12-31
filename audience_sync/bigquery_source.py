@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 
 from google.cloud import bigquery
@@ -10,6 +11,9 @@ from audience_sync.hashing import hash_email, hash_name, hash_phone
 
 UserRow = list[str]
 
+_LABELS = {"cat": "vehicle category:", "event": "event name:", "channel": "channel:"}
+_LABEL_WORD = re.compile(rf"\b({'|'.join(_LABELS)})\b")
+
 
 def format_audience_name(table_id: str) -> str:
     """Convert a table ID to its audience name, e.g. ``cat_suv`` to
@@ -17,6 +21,14 @@ def format_audience_name(table_id: str) -> str:
 
     Audiences are looked up by this name. Changing the output creates new
     audiences and leaves the existing ones without updates.
+    """
+    name = _LABEL_WORD.sub(lambda match: _LABELS[match[0]], table_id.replace("_", " "))
+    return f"{name.upper()} O2O"
+
+
+def format_legacy_audience_name(table_id: str) -> str:
+    """Return the name used by earlier versions, which also replaced labels
+    inside longer words. Used to find and rename those audiences.
     """
     name = (
         table_id.replace("_", " ")

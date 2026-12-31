@@ -3,7 +3,11 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from audience_sync.bigquery_source import BigQuerySource, format_audience_name
+from audience_sync.bigquery_source import (
+    BigQuerySource,
+    format_audience_name,
+    format_legacy_audience_name,
+)
 
 
 @pytest.mark.parametrize(
@@ -12,12 +16,22 @@ from audience_sync.bigquery_source import BigQuerySource, format_audience_name
         ("cat_suv", "VEHICLE CATEGORY: SUV O2O"),
         ("event_test_drive", "EVENT NAME: TEST DRIVE O2O"),
         ("channel_web", "CHANNEL: WEB O2O"),
-        # Substrings are replaced too. Kept so existing audiences still match.
-        ("location_x", "LOVEHICLE CATEGORY:ION X O2O"),
+        ("web_event", "WEB EVENT NAME: O2O"),
+        # Labels inside longer words are left alone.
+        ("location_x", "LOCATION X O2O"),
+        ("category_events", "CATEGORY EVENTS O2O"),
+        ("multichannel", "MULTICHANNEL O2O"),
     ],
 )
-def test_audience_names_are_stable(table_id, expected):
+def test_format_audience_name(table_id, expected):
     assert format_audience_name(table_id) == expected
+
+
+def test_legacy_name_matches_earlier_versions():
+    assert format_legacy_audience_name("location_x") == "LOVEHICLE CATEGORY:ION X O2O"
+    # Names that were already correct have not changed.
+    for table_id in ("cat_suv", "event_test_drive", "channel_web", "cat-suv", "vip"):
+        assert format_legacy_audience_name(table_id) == format_audience_name(table_id)
 
 
 def test_get_row_counts_skips_views():
