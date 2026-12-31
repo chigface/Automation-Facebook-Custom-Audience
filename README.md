@@ -1,8 +1,98 @@
-# Automation-Facebook-Custom-Audience
+# Facebook Custom Audience Automation
 
-In today's fast-paced world of digital marketing, effective audience targeting is crucial for campaign success. However, managing custom audiences on Facebook Manager can be time-consuming. Discover a game-changing Python-based approach that revolutionizes custom audience creation, freeing up valuable time for crafting compelling ad content and optimizing campaigns.
-Welcome to our comprehensive guide, where we introduce you to a powerful method that leverages Cloud Functions and BigQuery for unprecedented efficiency and accuracy in managing audience lists. With Google's serverless computing platform, Cloud Functions, you can automate the audience creation process and bid farewell to manual uploads and updates.
-Explore the capabilities of BigQuery, Google's enterprise data warehouse, to securely store and manage hashed customer lists from offline sources like your CRM system. This ensures a comprehensive and enriched view of your audience while maintaining privacy and compliance and providing lightning-fast query processing for real-time insights.
-Our beginner-friendly Python scripts will guide you through the process with clear explanations and examples, making it accessible to marketers of all levels. Join us on this automation journey to gain a competitive edge in advertising, enhance audience targeting, and elevate your campaign results. Say goodbye to tedious manual audience management and get ready to drive exceptional results for your business with a more efficient and effective advertising strategy.
+Syncs customer segments from BigQuery to Facebook Custom Audiences. It runs as a Google Cloud Function and can be started from a Google Sheets menu.
 
-Further information of the purpose of this code can be found in this Medium article: "Efficient Custom Audience Automation: A Python-Based Guide using Cloud Functions and BigQuery for Facebook Ads Manager"
+## How it works
+
+Each table in a BigQuery dataset is one customer segment. On every run, the function:
+
+1. Finds the tables with at least 1,000 rows. Views are skipped.
+2. Finds the Custom Audience that matches each table name, or creates it.
+3. Normalises and SHA-256 hashes the customer data. Values that are already hashed are sent as they are.
+4. Uploads the users in batches of 10,000.
+
+If one table fails, the others still sync. The response lists the failed tables, and the logs give the reason.
+
+## Source tables
+
+Every table in the dataset needs these columns:
+
+| Column | Notes |
+| --- | --- |
+| `mailing_address_first_name` | |
+| `mailing_address_last_name` | |
+| `email` | |
+| `phone` | Must include the country code |
+
+If you hash values before loading them, normalise them first: lowercase and trimmed emails, lowercase names without punctuation, and digits-only phone numbers.
+
+Audience names come from table names. For example, `cat_suv` becomes `VEHICLE CATEGORY: SUV O2O` ("O2O" means offline to online).
+
+## Configuration
+
+Set these as environment variables. See [.env.example](.env.example).
+
+| Variable | Description |
+| --- | --- |
+| `FB_APP_ID` | Facebook app ID |
+| `FB_APP_SECRET` | Facebook app secret |
+| `FB_ACCESS_TOKEN` | Access token with the `ads_management` permission |
+| `FB_AD_ACCOUNT_ID` | Ad account ID, with or without `act_` |
+| `GCP_PROJECT_ID` | Google Cloud project ID |
+| `BQ_DATASET_ID` | Dataset that holds the segment tables |
+| `MIN_AUDIENCE_SIZE` | Optional. Minimum rows per table, default `1000` |
+
+## Deployment
+
+Store `FB_APP_SECRET` and `FB_ACCESS_TOKEN` in Secret Manager as `fb-app-secret` and `fb-access-token`, then run:
+
+```bash
+gcloud functions deploy sync-audiences \
+  --gen2 \
+  --runtime=python313 \
+  --region=<region> \
+  --source=. \
+  --entry-point=main \
+  --trigger-http \
+  --no-allow-unauthenticated \
+  --timeout=540s \
+  --memory=512Mi \
+  --set-env-vars=FB_APP_ID=<id>,FB_AD_ACCOUNT_ID=<id>,GCP_PROJECT_ID=<project>,BQ_DATASET_ID=<dataset> \
+  --set-secrets=FB_APP_SECRET=fb-app-secret:latest,FB_ACCESS_TOKEN=fb-access-token:latest
+```
+
+The function's service account needs the BigQuery Data Viewer, BigQuery Job User and Secret Manager Secret Accessor roles.
+
+## Google Sheets menu
+
+1. In the spreadsheet, open **Extensions > Apps Script**.
+2. Copy in [Code.gs](apps_script/Code.gs) and [appsscript.json](apps_script/appsscript.json). To see the manifest, turn it on under **Project Settings**.
+3. Under **Project Settings > Script Properties**, set `CLOUD_FUNCTION_URL` to the function's URL.
+4. Link the script to the same Google Cloud project as the function, and give each user the Cloud Run Invoker role.
+5. Reload the spreadsheet and choose **Facebook Audience List > Create Audience**.
+
+The script sends the user's Google identity token. If Cloud Run rejects it, add the script's OAuth client ID as a [custom audience](https://cloud.google.com/run/docs/configuring/custom-audiences) on the service.
+
+## Development
+
+Requires Python 3.12 or later.
+
+```bash
+python -m venv .venv
+source .venv/bin/activate  # Windows: .venv\Scripts\activate
+pip install -r requirements-dev.txt
+
+pytest
+ruff check .
+```
+
+To run the function locally, set the environment variables, sign in with `gcloud auth application-default login`, and start `functions-framework --target=main`. Requests to it change the real ad account.
+
+## Limitations
+
+- Uploads only add users. Someone removed from a BigQuery table stays in the Facebook audience.
+- Renaming a table creates a new audience.
+
+## Further reading
+
+The Medium article "Efficient Custom Audience Automation: A Python-Based Guide using Cloud Functions and BigQuery for Facebook Ads Manager" explains the background to this project.
