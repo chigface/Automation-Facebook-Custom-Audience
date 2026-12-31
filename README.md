@@ -247,8 +247,4 @@ functions-framework --target=main
 
 ## Background
 
-<<<<<<< HEAD
 The Medium article [Efficient Custom Audience Automation: A Python-Based Guide using Cloud Functions and BigQuery for Facebook Ads Manager](https://medium.com/@bonifacechigozie/efficient-custom-audience-automation-a-python-based-guide-using-cloud-functions-and-bigquery-for-5e42c56bc6be) explains the thinking behind this project.
-=======
-The Medium article *Efficient Custom Audience Automation: A Python-Based Guide using Cloud Functions and BigQuery for Facebook Ads Manager* explains the thinking behind this project.
->>>>>>> e7fb0ebd7c3bf4c57eb2a8b58df4b4d28b5bac66
